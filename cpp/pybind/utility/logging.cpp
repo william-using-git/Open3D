@@ -10,6 +10,10 @@
 #include "pybind/docstring.h"
 #include "pybind/open3d_pybind.h"
 
+#include <functional>
+#include <memory>
+#include <string>
+
 namespace open3d {
 namespace utility {
 
@@ -45,6 +49,51 @@ void pybind_logging_definitions(py::module& m) {
         utility::LogInfo("Resetting default logger to print to terminal.");
         utility::Logger::GetInstance().ResetPrintFunction();
     });
+
+    m.def("set_print_function",
+      [](py::function py_print_fcn) {
+          auto py_print_ptr = std::make_shared<py::function>(py_print_fcn);
+          std::function<void(const std::string&)> print_wrapper =
+              [py_print_ptr](const std::string& s) {
+                  py::gil_scoped_acquire gil;
+                  try {
+                      (*py_print_ptr)(s);
+                  } catch (const py::error_already_set& e) {
+                      py::print("Open3D logger callback raised an exception:", e.what());
+                  }
+              };
+          utility::Logger::GetInstance().SetPrintFunction(print_wrapper);
+      },
+      "Set a Python callable to receive Open3D console output. Callable receives a single string.");
+
+      m.def("redirect_print_to_python_logger",
+      [](const std::string& logger_name, const std::string& level = "info") {
+          py::gil_scoped_acquire gil;
+          py::module logging = py::module::import("logging");
+          py::object pylogger = logging.attr("getLogger")(logger_name);
+          auto pylogger_ptr = std::make_shared<py::object>(pylogger);
+          std::function<void(const std::string&)> print_wrapper =
+              [pylogger_ptr, level](const std::string& s) {
+                  py::gil_scoped_acquire gil_inner;
+                  try {
+                      if (level == "debug") {
+                          (*pylogger_ptr).attr("debug")(s);
+                      } else if (level == "warning") {
+                          (*pylogger_ptr).attr("warning")(s);
+                      } else if (level == "error") {
+                          (*pylogger_ptr).attr("error")(s);
+                      } else {
+                          (*pylogger_ptr).attr("info")(s);
+                      }
+                  } catch (const py::error_already_set& e) {
+                      py::print("Open3D->logging callback error:", e.what());
+                  }
+              };
+          utility::Logger::GetInstance().SetPrintFunction(print_wrapper);
+      },
+      "Redirect Open3D output to Python's logging.getLogger(name).\n"
+      "Example: redirect_print_to_python_logger('open3d', level='info')");
+
     auto verbosity_context_manager =
             static_cast<py::class_<VerbosityContextManager>>(
                     m.attr("VerbosityContextManager"));
